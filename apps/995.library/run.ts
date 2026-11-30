@@ -14,8 +14,8 @@ const exec = promisify(execCb)
 program
     .option('--first')
     .option('-t, --separator <char>')
-    .option('--conductor', 'Target Conductor flight deck')
-    .option('--package <name>', 'Target specific package')
+    .option('--boot-switchboard')
+    .option('--headless')
 program.parse(process.argv)
 const options = program.opts()
 
@@ -121,9 +121,7 @@ const init = async () => {
     global.window = global as any
     ;(global as any).PIVOTS = (global as any).PIVOTS || {}
 
-    const idx = options.conductor
-        ? 'conductor'
-        : options.package || options.separator
+    const idx = options.separator
     if (idx) console.log(`   Targeting: ${idx}`)
 
     const libPath = path.resolve(import.meta.dirname, './dist/995.library')
@@ -132,6 +130,22 @@ const init = async () => {
     try {
         const LIBRARY = require(path.join(libPath, 'hunt'))
         global.LIBRARY = LIBRARY
+        ;(globalThis as any).LIBRARY = LIBRARY
+
+        // Task 5.2: Thin delegation to 00.library.unit BOOT_SWITCHBOARD when requested
+        // Keeps apps/995.library/995.library/** untouched while allowing unified boot.
+        try {
+            const BOOT_ACTION = '[Library action] Boot Switchboard'
+            if (process.argv.includes('--boot-switchboard') || process.argv.includes('--headless')) {
+                await LIBRARY.hunt(BOOT_ACTION, {
+                    startDir: process.cwd(),
+                    headless: process.argv.includes('--headless'),
+                })
+                if (process.argv.includes('--headless')) return
+            }
+        } catch {
+            // Fall through to legacy schema-driven runner on boot harness absence
+        }
 
         const LIBRARY_ACTION = require(
             path.join(libPath, '00.library.unit/library.action'),
@@ -200,15 +214,15 @@ const init = async () => {
             try {
                 let pkgDistPath = path.resolve(
                     import.meta.dirname,
-                    `../../packages/${pkg.name}/dist`,
+                    `../../packages/dist/${pkg.name}`,
                 )
                 if (!fs.existsSync(pkgDistPath)) {
-                    const legacyDist = path.resolve(
+                    const localDist = path.resolve(
                         import.meta.dirname,
-                        `../../packages/dist/${pkg.name}`,
+                        `../../packages/${pkg.name}/dist`,
                     )
-                    if (fs.existsSync(legacyDist)) {
-                        pkgDistPath = legacyDist
+                    if (fs.existsSync(localDist)) {
+                        pkgDistPath = localDist
                     } else {
                         pkgDistPath = pkg.targetDir
                     }
@@ -273,6 +287,21 @@ const init = async () => {
             }
         }
 
+        // Discover & mount sibling fleet pivots across $FLEET_ROOT only when running in sovereign 995.library
+        const activeRepoName = path.basename(
+            path.resolve(import.meta.dirname, '../..'),
+        )
+        if (activeRepoName === '995.library') {
+            try {
+                await LIBRARY.hunt('[Library action] Discover Fleet Pivots', {
+                    startDir: import.meta.dirname,
+                    registerMenus: true,
+                })
+            } catch {
+                // Fail-closed: continue with local pivots if fleet discovery encounters an error
+            }
+        }
+
         await LIBRARY.hunt(CONSOLE_ACTION_LIBRARY.UPDATE_CONSOLE, {
             idx: 'cns00',
             src: '>> [READY] Terminal Cockpit active',
@@ -281,44 +310,6 @@ const init = async () => {
             idx: 'cns00',
             src: ':: [KEYS] UP/DOWN or J/K: Navigate | ENTER: Select',
         })
-
-        // Conductor Flight Deck Autodiscovery Linkage
-        const args = process.argv.slice(2)
-        const isConductorTarget =
-            options.conductor ||
-            args.includes('--conductor') ||
-            args.includes('--package=400.conductor') ||
-            args.includes('-p=400.conductor') ||
-            args.includes('400.conductor') ||
-            process.env.TARGET_PACKAGE === '400.conductor' ||
-            idx === 'conductor' ||
-            idx === '400.conductor' ||
-            (!idx && getRootIdentity().name.includes('conductor'))
-
-        if (isConductorTarget) {
-            try {
-                const sim = (await import('../../packages/400.conductor/hunt.js')).default
-                const ActMnu = await import('../../packages/400.conductor/98.menu.unit/menu.action.js')
-
-                await LIBRARY.hunt(CONSOLE_ACTION_LIBRARY.UPDATE_CONSOLE, {
-                    idx: 'cns00',
-                    src: '>> [RUNNER] Booting Conductor Flight Deck (packages/400.conductor)...',
-                })
-                await sim.hunt(ActMnu.INIT_MENU, {
-                    slv: async () => {
-                        await LIBRARY.hunt(MENU_ACTION_LIBRARY.OPEN_MENU, {
-                            src: '',
-                        })
-                    },
-                })
-                return
-            } catch (err: any) {
-                await LIBRARY.hunt(CONSOLE_ACTION_LIBRARY.UPDATE_CONSOLE, {
-                    idx: 'cns00',
-                    src: `:: [RUNNER] [FAIL] Could not mount packages/400.conductor: ${err.message}`,
-                })
-            }
-        }
 
         // Direct target dispatch if specified via -t / --separator (excluding default 'library')
         if (idx && idx.toLowerCase() !== 'library') {
@@ -333,15 +324,15 @@ const init = async () => {
             if (target) {
                 let pkgDistPath = path.resolve(
                     import.meta.dirname,
-                    `../../packages/${target.name}/dist`,
+                    `../../packages/dist/${target.name}`,
                 )
                 if (!fs.existsSync(pkgDistPath)) {
-                    const legacyDist = path.resolve(
+                    const localDist = path.resolve(
                         import.meta.dirname,
-                        `../../packages/dist/${target.name}`,
+                        `../../packages/${target.name}/dist`,
                     )
-                    if (fs.existsSync(legacyDist)) {
-                        pkgDistPath = legacyDist
+                    if (fs.existsSync(localDist)) {
+                        pkgDistPath = localDist
                     } else {
                         pkgDistPath = target.targetDir
                     }
